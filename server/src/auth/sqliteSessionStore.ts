@@ -2,6 +2,8 @@ import session from 'express-session'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SessionData } from 'express-session'
 
+type SessionTableName = 'sessions' | 'participant_sessions'
+
 function getExpiry(sessionData: SessionData): number {
   const expires = sessionData.cookie.expires
   const expiry = expires
@@ -15,7 +17,10 @@ function getExpiry(sessionData: SessionData): number {
 }
 
 export class SQLiteSessionStore extends session.Store {
-  constructor(private readonly database: DatabaseSync) {
+  constructor(
+    private readonly database: DatabaseSync,
+    private readonly tableName: SessionTableName = 'sessions',
+  ) {
     super()
   }
 
@@ -26,10 +31,12 @@ export class SQLiteSessionStore extends session.Store {
     try {
       const now = Date.now()
       this.database
-        .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+        .prepare(`DELETE FROM ${this.tableName} WHERE expires_at <= ?`)
         .run(now)
       const row = this.database
-        .prepare('SELECT sess FROM sessions WHERE sid = ? AND expires_at > ?')
+        .prepare(
+          `SELECT sess FROM ${this.tableName} WHERE sid = ? AND expires_at > ?`,
+        )
         .get(sessionId, now)
 
       if (!row || typeof row.sess !== 'string') {
@@ -56,7 +63,7 @@ export class SQLiteSessionStore extends session.Store {
       const serialized = JSON.stringify(sessionData)
       this.database
         .prepare(
-          `INSERT INTO sessions (sid, sess, expires_at)
+          `INSERT INTO ${this.tableName} (sid, sess, expires_at)
            VALUES (?, ?, ?)
            ON CONFLICT(sid) DO UPDATE SET
              sess = excluded.sess,
@@ -76,7 +83,9 @@ export class SQLiteSessionStore extends session.Store {
   ): void {
     try {
       this.database
-        .prepare('UPDATE sessions SET expires_at = ? WHERE sid = ?')
+        .prepare(
+          `UPDATE ${this.tableName} SET expires_at = ? WHERE sid = ?`,
+        )
         .run(getExpiry(sessionData), sessionId)
       callback?.()
     } catch (error) {
@@ -86,7 +95,9 @@ export class SQLiteSessionStore extends session.Store {
 
   destroy(sessionId: string, callback?: (error?: unknown) => void): void {
     try {
-      this.database.prepare('DELETE FROM sessions WHERE sid = ?').run(sessionId)
+      this.database
+        .prepare(`DELETE FROM ${this.tableName} WHERE sid = ?`)
+        .run(sessionId)
       callback?.()
     } catch (error) {
       callback?.(error)

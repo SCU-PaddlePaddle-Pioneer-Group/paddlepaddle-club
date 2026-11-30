@@ -50,7 +50,7 @@ test('rerunning migrations preserves existing records', () => {
       database
         .prepare('SELECT COUNT(*) AS count FROM schema_migrations')
         .get()?.count,
-      2,
+      3,
     )
   } finally {
     database.close()
