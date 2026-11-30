@@ -6,6 +6,7 @@ import { ApiError } from './errors.js'
 import { createAdminOriginMiddleware } from './middleware/verifyAdminOrigin.js'
 import type { RegistrationRateLimitOptions } from './middleware/registrationRateLimit.js'
 import { createAdminAuthRouter } from './routes/adminAuth.js'
+import { createParticipantAuthRouter } from './routes/participantAuth.js'
 import { createPublicCompetitionsRouter } from './routes/publicCompetitions.js'
 
 export interface AppOptions {
@@ -24,22 +25,28 @@ export function createApp(database: DatabaseSync, options: AppOptions) {
     app.set('trust proxy', options.trustedProxyAddresses)
   }
   app.use(express.json({ limit: '64kb' }))
-  app.use(
-    session({
-      name: 'club.sid',
-      secret: options.sessionSecret,
-      store: new SQLiteSessionStore(database),
-      resave: false,
-      saveUninitialized: false,
-      cookie: {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: options.cookieSecure ?? false,
-        maxAge: 8 * 60 * 60 * 1000,
-        path: '/',
-      },
-    }),
-  )
+  const sessionOptions = {
+    secret: options.sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure: options.cookieSecure ?? false,
+      maxAge: 8 * 60 * 60 * 1000,
+      path: '/',
+    },
+  }
+  const adminSession = session({
+    ...sessionOptions,
+    name: 'club.sid',
+    store: new SQLiteSessionStore(database),
+  })
+  const participantSession = session({
+    ...sessionOptions,
+    name: 'participant.sid',
+    store: new SQLiteSessionStore(database, 'participant_sessions'),
+  })
 
   app.get('/api/health', (_request, response) => {
     try {
@@ -58,6 +65,7 @@ export function createApp(database: DatabaseSync, options: AppOptions) {
 
   app.use(
     '/api/admin',
+    adminSession,
     createAdminOriginMiddleware(
       options.allowedOrigins ?? [
         'http://localhost:3000',
@@ -65,6 +73,18 @@ export function createApp(database: DatabaseSync, options: AppOptions) {
       ],
     ),
     createAdminAuthRouter(database, options.cookieSecure ?? false),
+  )
+
+  const allowedOrigins =
+    options.allowedOrigins ?? [
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ]
+  app.use(['/api/auth', '/api/v2'], participantSession)
+  app.use(
+    '/api/auth',
+    createAdminOriginMiddleware(allowedOrigins),
+    createParticipantAuthRouter(database, options.cookieSecure ?? false),
   )
 
   app.use(
