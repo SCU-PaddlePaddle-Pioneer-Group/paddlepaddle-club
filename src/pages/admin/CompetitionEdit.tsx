@@ -5,7 +5,7 @@
  * 数据来源：管理接口（编辑页自行拉取，刷新可直接进入）；沿用原值逻辑保留（PR #14 复查意见）。
  * 成功反馈全部来自后台真实响应；失败展示可读 message，401 由会话守卫跳登录。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -58,6 +58,134 @@ const noticeClass = (tone: Notice['tone']) =>
   tone === 'success'
     ? 'border border-primary/50 bg-primary/5 px-4 py-3 text-[13px] leading-relaxed text-primary'
     : 'border border-accent/50 bg-accent/5 px-4 py-3 text-[13px] leading-relaxed text-accent'
+
+// ── M1 参赛指南配置（开发预览 mock）──────────────────────────────────────────
+// 对齐 docs/api.md v0.3 §9「管理员上传或替换比赛指南」：
+//   - 指南是比赛级文件，上传走「申请意图 → PUT 原始字节流 → 完成校验并生效」三步；
+//   - 无独立「发布」步骤：完成校验通过即原子生效（available:true），失败不影响旧指南；
+//   - 只接受 PDF，上限为系统硬上限 300 MiB；校验失败 415，超限 413。
+//   - 当前为本地模拟（不发送后台），C 后端就绪后按下方注释三步替换为真实请求，页面结构不变。
+//   - 正式环境（import.meta.env.DEV 为 false）不渲染交互，避免「模拟成功」。
+type EffectiveGuide = {
+  fileId: string
+  fileName: string
+  size: number // 字节
+  updatedAt: string // ISO 8601
+}
+
+// 指南单文件硬上限：300 MiB（api.md §9 管理员指南上传）。
+const GUIDE_MAX_BYTES = 300 * 1024 * 1024
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+}
+
+// MOCK：模拟三步上传流（申请意图 → PUT 字节流 → 完成校验并生效）。
+// 真实接入（C 后端就绪后替换本函数，页面结构不变）：
+//   ① const intent = await apiRequest<{ item: { id; uploadUrl; requiredHeaders; expiresAt } }>(
+//        `/admin/v2/competitions/${competitionId}/guide/uploads`,
+//        { method: 'POST', body: { originalName: file.name, size: file.size, contentType: 'application/pdf' } })
+//   ② await fetch(intent.item.uploadUrl, { method: 'PUT', body: file, headers: intent.item.requiredHeaders })
+//      —— 原始字节流，不经 JSON apiRequest
+//   ③ const done = await apiRequest<{ item: { available; fileId; fileName; size; updatedAt } }>(
+//        `/admin/v2/guide-uploads/${intent.item.id}/complete`, { method: 'POST' })
+//      → done.item 即新的当前生效指南（原子切换，无独立发布步骤）。
+// 客户端预检：非 PDF → 415；超限 → 413（与 §9.1 错误文案一致）。
+async function mockUploadGuide(file: File): Promise<EffectiveGuide> {
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+  if (!isPdf) {
+    throw new ApiError('文件格式或文件内容不符合该类别要求', 415, 'UNSUPPORTED_MEDIA_TYPE')
+  }
+  if (file.size > GUIDE_MAX_BYTES) {
+    throw new ApiError('文件超过该类别允许的大小上限', 413, 'FILE_TOO_LARGE')
+  }
+  await new Promise((resolve) => setTimeout(resolve, 800)) // 模拟意图 → 传输 → 完成
+  return {
+    fileId: `mock-guide-${Date.now()}`,
+    fileName: file.name,
+    size: file.size,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * 指南配置区块（M1，D）：仅编辑模式渲染。
+ * 复用本模块的样式常量；上传按钮为 type="button"，不影响比赛表单提交。
+ */
+function GuideConfigSection({ competitionId }: { competitionId: string }) {
+  const [currentGuide, setCurrentGuide] = useState<EffectiveGuide | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const fileInputId = `guide-upload-${competitionId}`
+
+  const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = '' // 允许再次选择同一文件
+    if (!file) return
+    setBusy(true)
+    setError(null)
+    try {
+      // 完成校验通过即原子生效，旧指南继续可用直至切换；失败保留旧指南并提示。
+      setCurrentGuide(await mockUploadGuide(file))
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : '上传未完成，请稍后重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rowMeta = 'font-mono text-[12px] text-muted-foreground'
+
+  return (
+    <div className="mt-10 max-w-[720px] border-t border-border pt-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className={labelClass}>参赛指南（PDF）</p>
+        {currentGuide && <span className="tag border-primary/70 text-primary">前台已生效</span>}
+      </div>
+      <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+        上传 PDF 指南，校验通过后立即生效，前台即可在线查看与下载；替换需重新上传，上传期间旧指南照常可用。
+      </p>
+
+      {!import.meta.env.DEV ? (
+        <p className="mt-4 text-[13px] text-muted-foreground">
+          指南配置后台接口尚未接通（M1 开发中），正式环境暂不可上传。
+        </p>
+      ) : (
+        <>
+          {error && (
+            <p className="mt-4 border border-accent/50 bg-accent/5 px-4 py-3 text-[13px] leading-relaxed text-accent">
+              {error}
+            </p>
+          )}
+
+          {currentGuide && (
+            <div className="mt-4 flex items-center justify-between gap-4 border border-border px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm text-foreground">{currentGuide.fileName}</p>
+                <p className={rowMeta}>
+                  {formatBytes(currentGuide.size)} · 生效 {formatBeijingTime(currentGuide.updatedAt)}
+                </p>
+              </div>
+              <span className="tag border-primary/70 text-primary">已生效</span>
+            </div>
+          )}
+
+          <div className="mt-4">
+            <input id={fileInputId} type="file" accept="application/pdf,.pdf" className="hidden" onChange={handleUpload} />
+            <label
+              htmlFor={fileInputId}
+              className={`btn-outline inline-flex cursor-pointer ${busy ? 'pointer-events-none opacity-50' : ''}`}
+            >
+              {busy ? '上传中…' : currentGuide ? '替换指南 PDF' : '上传指南 PDF'}
+            </label>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 
 export default function CompetitionEdit() {
   const { id } = useParams<{ id: string }>()
@@ -398,6 +526,8 @@ export default function CompetitionEdit() {
           </Link>
         </div>
       </form>
+
+      {isEdit && id && <GuideConfigSection competitionId={id} />}
     </section>
   )
 }
