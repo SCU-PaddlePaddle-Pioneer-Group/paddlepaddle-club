@@ -266,6 +266,8 @@ A 负责把首页适配层的 data 改为 items，并接入 B 组件；B 不直�
 
 详情一次返回材料要求和指南元信息；不会包含云对象键或公开下载链接。没有指南时 `guide` 为 `{"available":false}`。`GET /api/v2/competitions/:id/guide` 返回相同指南元信息；实际内容由受保护的 `GET /api/v2/competitions/:id/guide/content` 提供。
 
+管理员通过 9.6 节的比赛级上传流程上传或替换指南；指南上传不关联参赛者申报。上传完成并通过校验后立即生效，不另设“发布”接口；上传或校验失败时，已有指南继续可用。
+
 `GET /api/v2/competitions/:id/application` 返回 `200 {"item":null}` 表示尚未创建；存在时 `item` 是申报对象。`PUT` 保存本人草稿，请求只允许已约定的报名字段：
 
 ```json
@@ -362,7 +364,60 @@ A 负责把首页适配层的 data 改为 items，并接入 B 组件；B 不直�
 
 ### 9.6 上传、完成、删除与访问
 
-上传采用“申请意图 → 传输 → 完成校验 → 访问”的流程。以下每一步都校验登录身份、本人申报、类别、截止时间、数量/容量额度和文件状态。
+#### 管理员上传或替换比赛指南
+
+指南是比赛级文件，不属于任何参赛者申报。上传采用“申请意图 → 传输 → 完成校验并生效”流程；所有端点要求管理员会话。只接受 PDF，文件大小不得超过系统硬上限 300 MiB。上传新指南期间，参赛者仍可访问当前已生效的指南。
+
+1. `POST /api/admin/v2/competitions/:id/guide/uploads` 申请上传意图，请求：
+
+   ```json
+   {
+     "originalName": "参赛指南.pdf",
+     "size": 1048576,
+     "contentType": "application/pdf"
+   }
+   ```
+
+   成功 `201`：
+
+   ```json
+   {
+     "item": {
+       "id": "文件ID",
+       "status": "pending",
+       "uploadMethod": "PUT",
+       "uploadUrl": "/api/admin/v2/guide-uploads/文件ID/content",
+       "requiredHeaders": { "Content-Type": "application/pdf" },
+       "expiresAt": "2026-11-30T12:05:00.000Z"
+     }
+   }
+   ```
+
+   `size` 和 `contentType` 仅用于预检，完成时以服务端实测为准；上传意图 5 分钟过期。
+
+2. `PUT /api/admin/v2/guide-uploads/:id/content` 向意图返回的地址传输原始字节流，按上限流式接收，不接受 JSON/base64；成功 `204`。
+
+3. `POST /api/admin/v2/guide-uploads/:id/complete` 无需客户端提供大小/MIME。服务端检查意图、实际大小及 PDF 文件签名/结构；成功 `200` 后，原子地将此文件设为该赛事当前指南：
+
+   ```json
+   {
+     "item": {
+       "available": true,
+       "fileId": "文件ID",
+       "fileName": "参赛指南.pdf",
+       "size": 1048576,
+       "updatedAt": "2026-11-30T12:00:00.000Z"
+     }
+   }
+   ```
+
+   此时即为发布，无额外发布按钮或发布端点。替换时，只有新文件完成校验后才切换当前指南；失败或过期不会影响旧指南。新指南通过现有参赛者指南详情和内容接口读取。
+
+上传意图与完成请求使用 JSON API 工具；字节传输的 `PUT` 使用原始 `File`/`Blob` 请求，不经过 JSON `apiRequest`。指南文件校验失败返回 `415 UNSUPPORTED_MEDIA_TYPE`，超过上限返回 `413 FILE_TOO_LARGE`。
+
+#### 参赛者申报材料上传
+
+以下流程校验参赛者登录身份、本人申报、类别、截止时间、数量/容量额度和文件状态。
 
 1. `POST /api/v2/applications/:id/uploads` 请求：
 
